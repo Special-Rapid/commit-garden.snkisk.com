@@ -1,8 +1,12 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "commit-garden-snkisk-com",
-  "main": "./src/worker.ts",
+  "main": "./src/cloudflare.ts",
   "compatibility_date": "2026-08-30",
+  "durable_objects": {
+    "bindings": [{ "name": "GITHUB_REQUEST_BUDGET", "class_name": "GitHubRequestBudget" }]
+  },
+  "migrations": [{ "tag": "github-budget-v1", "new_sqlite_classes": ["GitHubRequestBudget"] }],
   "assets": {
     "directory": "./suspended",
     "binding": "ASSETS",
