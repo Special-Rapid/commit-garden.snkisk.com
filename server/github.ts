@@ -2,6 +2,7 @@ import { calculateAveragePerDay, calculateCurrentStreak, calculateDryDays, calcu
 import { isValidGitHubUsername } from '../src/lib/dates.ts';
 import type { ApiError, CommitGardenResponse, ContributionDay, ContributionLevel } from '../src/lib/types.ts';
 
+const maxCacheEntries = 256;
 const cache = new Map<string, { expiresAt: number; data: CommitGardenResponse }>();
 const endpoint = 'https://api.github.com/graphql';
 const query = `query CommitGarden($login: String!, $from: DateTime!, $to: DateTime!) {
@@ -25,7 +26,12 @@ function period(days: number) {
   return { from, to };
 }
 
-export async function getCommitGardenData(username: string, token: string | undefined, range = 365): Promise<CommitGardenResponse> {
+export async function getCommitGardenData(
+  username: string,
+  token: string | undefined,
+  range = 365,
+  reserveRequest?: () => Promise<void>
+): Promise<CommitGardenResponse> {
   const login = username.trim();
   if (!isValidGitHubUsername(login)) throw new GitHubApiError('INVALID_USERNAME', 'Enter a valid GitHub username.', false);
   if (!token) throw new GitHubApiError('TOKEN_MISSING', 'The server is missing its GitHub API token.', false);
@@ -34,9 +40,11 @@ export async function getCommitGardenData(username: string, token: string | unde
   const key = `${login.toLowerCase()}:${from.toISOString().slice(0, 10)}:${to.toISOString().slice(0, 10)}`;
   const cached = cache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.data;
+  if (cached) cache.delete(key);
+  await reserveRequest?.();
   let response: Response;
   try {
-    response = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'commit-garden.snkisk.com' }, body: JSON.stringify({ query, variables: { login, from: from.toISOString(), to: to.toISOString() } }) });
+    response = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'commit-garden.snkisk.com' }, redirect: 'error', signal: AbortSignal.timeout(8000), body: JSON.stringify({ query, variables: { login, from: from.toISOString(), to: to.toISOString() } }) });
   } catch {
     throw new GitHubApiError('NETWORK_ERROR', 'Could not reach GitHub. Please try again.', true);
   }
@@ -68,6 +76,10 @@ export async function getCommitGardenData(username: string, token: string | unde
     calendar: { totalContributions: calendar.totalContributions, days },
     stats: { currentStreak: calculateCurrentStreak(days), longestStreak: calculateLongestStreak(days), averagePerDay: calculateAveragePerDay(calendar.totalContributions, days), mostContributionDay: calculateMostContributionDay(days), mostActiveWeekday: calculateMostActiveWeekday(days), dryDays: calculateDryDays(days) },
   };
+  if (!cache.has(key) && cache.size >= maxCacheEntries) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
   cache.set(key, { data, expiresAt: Date.now() + 60 * 60 * 1000 });
   return data;
 }
