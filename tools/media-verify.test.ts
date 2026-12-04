@@ -192,6 +192,20 @@ test('checks image links by role without depending on a URL extension', async ()
   await writeFile(join(root, 'index.html'), preload);
   assert.deepEqual(await verifyMedia(root, manifest), ['INPUT_REFERENCE_UNCLASSIFIED']);
 }));
+test('checks image submit controls and skips non-image input sources', async () => fixture(async (root, manifest) => {
+  const button = '<input src="/submit-artwork" type="IMAGE">';
+  const field = '<input type="text" src="/unused">';
+  for (const path of ['index.html', 'dist/index.html']) {
+    await writeFile(join(root, path), field);
+  }
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), []);
+  for (const path of ['index.html', 'dist/index.html']) {
+    await writeFile(join(root, path), button);
+  }
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), [
+    'INPUT_REFERENCE_UNCLASSIFIED', 'OUTPUT_REFERENCE_UNCLASSIFIED',
+  ]);
+}));
 test('checks an image link written directly in JSX', async () => fixture(async (root, manifest) => {
   await writeFile(join(root, 'src/icon.tsx'), 'export const icon = <link rel={"icon"} href="/appearance" />;');
   assert.deepEqual(await verifyMedia(root, manifest), ['INPUT_REFERENCE_UNCLASSIFIED']);

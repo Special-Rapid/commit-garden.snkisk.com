@@ -64,7 +64,7 @@ function mediaReferences(text: string, isHtml: boolean) {
   const refs = new Set<string>();
   const decodedRefs = new Set<string>();
   let hasBase = false;
-  let hasAmbiguousLink = false;
+  let hasAmbiguousRole = false;
   function addMarkupRef(ref: string, decodesEntities: boolean) {
     refs.add(ref);
     if (decodesEntities) decodedRefs.add(ref);
@@ -82,7 +82,7 @@ function mediaReferences(text: string, isHtml: boolean) {
   for (const match of text.matchAll(/url\(\s*['"]?([^)'"\s]+)['"]?\s*\)/gi)) {
     if (!match[1].startsWith('#')) refs.add(match[1]);
   }
-  for (const element of text.matchAll(/<(img|video|audio|source|link|base)(?=[\t\n\f\r />])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
+  for (const element of text.matchAll(/<(img|video|audio|source|link|base|input)(?=[\t\n\f\r />])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
     const tag = element[1].toLowerCase();
     if (!isHtml && tag === 'base') continue;
     const attributes = new Map<string, { value: string; decodesEntities: boolean }>();
@@ -110,19 +110,25 @@ function mediaReferences(text: string, isHtml: boolean) {
       // Reject a role that the static scanner cannot classify after HTML decoding.
       const ambiguousRole = rel?.decodesEntities && rel.value.includes('&');
       const ambiguousPreload = isPreload && as?.decodesEntities && as.value.includes('&');
-      if ((href?.value || srcset?.value) && (ambiguousRole || ambiguousPreload)) hasAmbiguousLink = true;
+      if ((href?.value || srcset?.value) && (ambiguousRole || ambiguousPreload)) hasAmbiguousRole = true;
       if (href?.value && (imagePreload || roles.some(role => imageLinkRoles.has(role)))) addMarkupRef(href.value, href.decodesEntities);
       if (srcset?.value && imagePreload) addSrcset(srcset.value, srcset.decodesEntities);
       continue;
     }
     const src = attributes.get('src');
+    if (tag === 'input') {
+      const type = attributes.get('type');
+      if (src?.value && type?.decodesEntities && type.value.includes('&')) hasAmbiguousRole = true;
+      if (src?.value && type?.value.toLowerCase() === 'image') addMarkupRef(src.value, src.decodesEntities);
+      continue;
+    }
     const poster = attributes.get('poster');
     const srcset = attributes.get('srcset');
     if (src?.value) addMarkupRef(src.value, src.decodesEntities);
     if (poster?.value) addMarkupRef(poster.value, poster.decodesEntities);
     if (srcset?.value) addSrcset(srcset.value, srcset.decodesEntities);
   }
-  return { refs, decodedRefs, hasBase, hasAmbiguousLink };
+  return { refs, decodedRefs, hasBase, hasAmbiguousRole };
 }
 
 function hasRequiredCacheDirectives(header: unknown): boolean {
@@ -236,9 +242,9 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     if (textExtension.test(extname(path))) {
       if (/data:(?:image|audio|video)\//i.test(text) || /<svg\b/i.test(text)) fail(isOutput ? 'OUTPUT_EMBEDDED_MEDIA' : 'INPUT_EMBEDDED_MEDIA');
       const isHtml = extname(path).toLowerCase() === '.html';
-      const { refs, decodedRefs, hasBase, hasAmbiguousLink } = mediaReferences(text, isHtml);
+      const { refs, decodedRefs, hasBase, hasAmbiguousRole } = mediaReferences(text, isHtml);
       const unclassified = isOutput ? 'OUTPUT_REFERENCE_UNCLASSIFIED' : 'INPUT_REFERENCE_UNCLASSIFIED';
-      if (hasAmbiguousLink) fail(unclassified);
+      if (hasAmbiguousRole) fail(unclassified);
       for (const ref of refs) {
         if ((isHtml || decodedRefs.has(ref)) && ref.split(/[?#]/, 1)[0].includes('&')) {
           // Compare only paths whose bytes do not depend on attribute decoding.
