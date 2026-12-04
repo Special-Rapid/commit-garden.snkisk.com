@@ -180,6 +180,44 @@ test('blocks when an index blob is missing from the local repository', async () 
   execFileSync('git', ['update-index', '--add', '--cacheinfo', '100644,' + missing + ',tracked.txt'], { cwd: root });
   assert.ok((await verifyMedia(root, manifest)).includes('INDEX_SCAN_FAILED'));
 }));
+test('checks image links by role without depending on a URL extension', async () => fixture(async (root, manifest) => {
+  const links = '<link href="/appearance" rel="shortcut ICON"><link rel="canonical" href="/garden">';
+  await writeFile(join(root, 'index.html'), links);
+  await writeFile(join(root, 'dist/index.html'), links);
+  assert.deepEqual(await verifyMedia(root, manifest), ['INPUT_REFERENCE_UNCLASSIFIED']);
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), [
+    'INPUT_REFERENCE_UNCLASSIFIED', 'OUTPUT_REFERENCE_UNCLASSIFIED',
+  ]);
+  const preload = '<link rel="preload" as="image" imagesrcset="/appearance 1x">';
+  await writeFile(join(root, 'index.html'), preload);
+  assert.deepEqual(await verifyMedia(root, manifest), ['INPUT_REFERENCE_UNCLASSIFIED']);
+}));
+test('blocks local exceptions in HTML with a base URL', async () => fixture(async (root, manifest) => {
+  const icon = Buffer.concat([png, Buffer.from('fixture icon')]);
+  await mkdir(join(root, 'public'));
+  await writeFile(join(root, 'public/icon.png'), icon);
+  await writeFile(join(root, 'dist/icon.png'), icon);
+  manifest.exceptions = [{ path: 'public/icon.png', sha256: createHash('sha256').update(icon).digest('hex'), approval: 'fixture approval' }];
+  const iconLink = '<link rel="icon" href="/icon.png?v=1&amp;theme=dark">';
+  for (const path of ['index.html', 'dist/index.html']) {
+    await writeFile(join(root, path), '<base target="_self">' + iconLink);
+  }
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), []);
+  for (const path of ['index.html', 'dist/index.html']) {
+    await writeFile(join(root, path), iconLink + '<BASE HREF="/garden/">');
+  }
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), [
+    'INPUT_REFERENCE_UNCLASSIFIED', 'OUTPUT_REFERENCE_UNCLASSIFIED',
+  ]);
+}));
+test('preserves verified absolute media and ignores navigation links in HTML with a base URL', async () => fixture(async (root, manifest) => {
+  const page = '<base href="/garden/"><link rel="canonical" href="/welcome">'
+    + '<link href="/help" rel="alternate"><link href="' + url + '" rel="icon">';
+  manifest.assets[0].consumers.push('index.html');
+  await writeFile(join(root, 'index.html'), page);
+  await writeFile(join(root, 'dist/index.html'), page);
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), []);
+}));
 test('同じbytesを例外とruntime原本に二重分類できない', async () => fixture(async (root, manifest) => {
   await mkdir(join(root, 'public'));
   await writeFile(join(root, 'public/icon.png'), png);

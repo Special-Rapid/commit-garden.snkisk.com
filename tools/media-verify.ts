@@ -59,8 +59,17 @@ async function filesUnder(root: string, entry: string, required: boolean): Promi
   for (const child of (await readdir(path)).sort()) paths.push(...await filesUnder(root, join(entry, child), true));
   return paths;
 }
-function mediaReferences(text: string, isHtml: boolean): string[] {
+const imageLinkRoles = new Set(['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'apple-touch-startup-image', 'mask-icon', 'image_src']);
+function mediaReferences(text: string, isHtml: boolean) {
   const refs = new Set<string>();
+  let hasBase = false;
+  let hasAmbiguousLink = false;
+  function addSrcset(value: string) {
+    for (const candidate of value.split(',')) {
+      const ref = candidate.trim().split(/\s+/)[0];
+      if (ref) refs.add(ref);
+    }
+  }
   for (const match of text.matchAll(/https?:\/\/[^\s'"`<>)}]+/g)) {
     if (mediaExtension.test(match[0])) refs.add(match[0]);
   }
@@ -68,20 +77,40 @@ function mediaReferences(text: string, isHtml: boolean): string[] {
   for (const match of text.matchAll(/url\(\s*['"]?([^)'"\s]+)['"]?\s*\)/gi)) {
     if (!match[1].startsWith('#')) refs.add(match[1]);
   }
-  for (const element of text.matchAll(/<(?:img|video|audio|source)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
-    for (const attribute of element[1].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|([^\s"'=<>\x60]+)))?/g)) {
+  for (const element of text.matchAll(/<(img|video|audio|source|link|base)(?=[\t\n\f\r />])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
+    const tag = element[1].toLowerCase();
+    if (!isHtml && (tag === 'base' || tag === 'link')) continue;
+    const attributes = new Map<string, string>();
+    for (const attribute of element[2].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|([^\s"'=<>\x60]+)))?/g)) {
       const name = attribute[1].toLowerCase();
-      const value = (attribute[2] ?? attribute[3] ?? (isHtml ? attribute[6] : attribute[4] ?? attribute[5]))?.trim();
-      if (!value) continue;
-      if (name === 'srcset') {
-        for (const candidate of value.split(',')) {
-          const reference = candidate.trim().split(/\s+/)[0];
-          if (reference) refs.add(reference);
-        }
-      } else if (name === 'src' || name === 'poster') refs.add(value);
+      const value = attribute[2] ?? attribute[3] ?? (isHtml ? attribute[6] : attribute[4] ?? attribute[5]);
+      if (!attributes.has(name)) attributes.set(name, value?.trim() ?? '');
     }
+    if (tag === 'base') {
+      hasBase ||= attributes.has('href');
+      continue;
+    }
+    if (tag === 'link') {
+      const href = attributes.get('href');
+      const srcset = attributes.get('imagesrcset');
+      const rel = attributes.get('rel')?.toLowerCase() ?? '';
+      const as = attributes.get('as')?.toLowerCase() ?? '';
+      const roles = rel.split(/[\t\n\f\r ]+/);
+      const imagePreload = roles.includes('preload') && as === 'image';
+      // Reject a role that the static scanner cannot classify after HTML decoding.
+      if ((href || srcset) && (rel.includes('&') || (roles.includes('preload') && as.includes('&')))) hasAmbiguousLink = true;
+      if (href && (imagePreload || roles.some(role => imageLinkRoles.has(role)))) refs.add(href);
+      if (srcset && imagePreload) addSrcset(srcset);
+      continue;
+    }
+    const src = attributes.get('src');
+    const poster = attributes.get('poster');
+    const srcset = attributes.get('srcset');
+    if (src) refs.add(src);
+    if (poster) refs.add(poster);
+    if (srcset) addSrcset(srcset);
   }
-  return [...refs];
+  return { refs, hasBase, hasAmbiguousLink };
 }
 
 function hasRequiredCacheDirectives(header: unknown): boolean {
@@ -194,10 +223,16 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     if (hasOriginalCopy(bytes, text)) fail(isOutput ? 'OUTPUT_ORIGINAL_COPY' : 'INPUT_ORIGINAL_COPY');
     if (textExtension.test(extname(path))) {
       if (/data:(?:image|audio|video)\//i.test(text) || /<svg\b/i.test(text)) fail(isOutput ? 'OUTPUT_EMBEDDED_MEDIA' : 'INPUT_EMBEDDED_MEDIA');
-      for (const ref of mediaReferences(text, extname(path).toLowerCase() === '.html')) {
+      const isHtml = extname(path).toLowerCase() === '.html';
+      const { refs, hasBase, hasAmbiguousLink } = mediaReferences(text, isHtml);
+      const unclassified = isOutput ? 'OUTPUT_REFERENCE_UNCLASSIFIED' : 'INPUT_REFERENCE_UNCLASSIFIED';
+      if (hasAmbiguousLink) fail(unclassified);
+      for (const ref of refs) {
         const mapped = mappings.get(ref);
         if (!mapped) {
-          if (!await exceptionReference(ref, path, isOutput)) fail(isOutput ? 'OUTPUT_REFERENCE_UNCLASSIFIED' : 'INPUT_REFERENCE_UNCLASSIFIED');
+          // A base URL changes which asset a relative or root-relative reference loads.
+          const hasEncodedPath = isHtml && ref.split(/[?#]/, 1)[0].includes('&');
+          if (hasBase || hasEncodedPath || !await exceptionReference(ref, path, isOutput)) fail(unclassified);
         }
         else if (!isOutput) {
           if (!mapped.consumers.includes(path)) fail('CONSUMER_UNDECLARED');
