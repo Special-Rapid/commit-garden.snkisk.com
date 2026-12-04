@@ -38,7 +38,10 @@ describe('Worker denial during the temporary publication pause', () => {
 });
 
 describe('GitHub budget when publishing resumes', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
   const request = (login: string) => new Request('https://commit-garden.snkisk.com/api/github/' + login);
   const assets = { fetch: vi.fn() };
@@ -56,6 +59,52 @@ describe('GitHub budget when publishing resumes', () => {
     const unavailable = await serveCommitGarden(request('octocat'), env);
     expect(unavailable.status).toBe(503);
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('retries after budget storage recovers and caches the recovered calendar', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-02T12:00:00Z'));
+    const login = 'recovery-fixture';
+    let reservationGranted = false;
+    const reserve = vi.fn<() => Promise<number | null>>()
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        reservationGranted = true;
+        return null;
+      });
+    const upstream = vi.fn(async () => {
+      expect(reservationGranted).toBe(true);
+      return Response.json({ data: { user: {
+        login, name: null, avatarUrl: '', url: '',
+        contributionsCollection: { contributionCalendar: {
+          totalContributions: 2,
+          weeks: [{ contributionDays: [{ date: '2026-01-02', contributionCount: 2, contributionLevel: 'FIRST_QUARTILE', color: '#9be9a8', weekday: 5 }] }],
+        } },
+      } } });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const env = { ASSETS: assets, GITHUB_TOKEN: 'fixture', GITHUB_REQUEST_BUDGET: { getByName: () => ({ reserve }) } };
+
+    const unavailable = await serveCommitGarden(request(login), env);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('cache-control')).toBe('no-store');
+    expect(await unavailable.json()).toMatchObject({ error: { retryable: true } });
+    expect(upstream).not.toHaveBeenCalled();
+
+    const recovered = await serveCommitGarden(request(login), env);
+    expect(recovered.status).toBe(200);
+    const data = await recovered.json();
+    expect(data).toMatchObject({
+      user: { login },
+      calendar: { totalContributions: 2, days: [{ date: '2026-01-02', count: 2 }] },
+    });
+
+    const cached = await serveCommitGarden(request(login), env);
+    expect(cached.status).toBe(200);
+    expect(await cached.json()).toEqual(data);
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(reserve).toHaveBeenCalledTimes(2);
   });
 
   it('validates input and reuses a normalized cache hit without reserving again', async () => {
