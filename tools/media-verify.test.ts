@@ -192,6 +192,34 @@ test('checks image links by role without depending on a URL extension', async ()
   await writeFile(join(root, 'index.html'), preload);
   assert.deepEqual(await verifyMedia(root, manifest), ['INPUT_REFERENCE_UNCLASSIFIED']);
 }));
+test('checks an image link written directly in JSX', async () => fixture(async (root, manifest) => {
+  await writeFile(join(root, 'src/icon.tsx'), 'export const icon = <link rel={"icon"} href="/appearance" />;');
+  assert.deepEqual(await verifyMedia(root, manifest), ['INPUT_REFERENCE_UNCLASSIFIED']);
+}));
+test('does not approve a markup URL whose path needs HTML decoding', async () => fixture(async (root, manifest) => {
+  const encoded = url.replace('.png', '.sample&amp;detail.png');
+  const asset = manifest.assets[0];
+  asset.url = asset.dryRun.url = asset.remote.url = encoded;
+  asset.consumers = ['index.html'];
+  await writeFile(join(root, 'src/image.ts'), '');
+  for (const path of ['index.html', 'dist/index.html']) {
+    await writeFile(join(root, path), '<img src="' + encoded + '">');
+  }
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), [
+    'CONSUMER_MISSING', 'INPUT_REFERENCE_UNCLASSIFIED', 'OUTPUT_REFERENCE_UNCLASSIFIED',
+  ]);
+}));
+test('preserves verified literal JSX expression paths', async () => fixture(async (root, manifest) => {
+  const literal = url.replace('.png', '.sample&amp;detail.png');
+  const asset = manifest.assets[0];
+  asset.url = asset.dryRun.url = asset.remote.url = literal;
+  asset.consumers = ['src/icon.tsx'];
+  await writeFile(join(root, 'src/image.ts'), '');
+  await writeFile(join(root, 'src/icon.tsx'), 'export const icon = <link rel={"icon"} href={"' + literal + '"} />;');
+  await writeFile(join(root, 'dist/index.html'), '<html></html>');
+  await writeFile(join(root, 'dist/icon.js'), 'export const image = "' + literal + '";');
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), []);
+}));
 test('blocks local exceptions in HTML with a base URL', async () => fixture(async (root, manifest) => {
   const icon = Buffer.concat([png, Buffer.from('fixture icon')]);
   await mkdir(join(root, 'public'));

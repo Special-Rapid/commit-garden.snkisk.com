@@ -62,12 +62,17 @@ async function filesUnder(root: string, entry: string, required: boolean): Promi
 const imageLinkRoles = new Set(['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'apple-touch-startup-image', 'mask-icon', 'image_src']);
 function mediaReferences(text: string, isHtml: boolean) {
   const refs = new Set<string>();
+  const decodedRefs = new Set<string>();
   let hasBase = false;
   let hasAmbiguousLink = false;
-  function addSrcset(value: string) {
+  function addMarkupRef(ref: string, decodesEntities: boolean) {
+    refs.add(ref);
+    if (decodesEntities) decodedRefs.add(ref);
+  }
+  function addSrcset(value: string, decodesEntities: boolean) {
     for (const candidate of value.split(',')) {
       const ref = candidate.trim().split(/\s+/)[0];
-      if (ref) refs.add(ref);
+      if (ref) addMarkupRef(ref, decodesEntities);
     }
   }
   for (const match of text.matchAll(/https?:\/\/[^\s'"`<>)}]+/g)) {
@@ -79,12 +84,16 @@ function mediaReferences(text: string, isHtml: boolean) {
   }
   for (const element of text.matchAll(/<(img|video|audio|source|link|base)(?=[\t\n\f\r />])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
     const tag = element[1].toLowerCase();
-    if (!isHtml && (tag === 'base' || tag === 'link')) continue;
-    const attributes = new Map<string, string>();
+    if (!isHtml && tag === 'base') continue;
+    const attributes = new Map<string, { value: string; decodesEntities: boolean }>();
     for (const attribute of element[2].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|([^\s"'=<>\x60]+)))?/g)) {
       const name = attribute[1].toLowerCase();
-      const value = attribute[2] ?? attribute[3] ?? (isHtml ? attribute[6] : attribute[4] ?? attribute[5]);
-      if (!attributes.has(name)) attributes.set(name, value?.trim() ?? '');
+      const expression = !isHtml ? attribute[4] ?? attribute[5] : undefined;
+      const value = attribute[2] ?? attribute[3] ?? (isHtml ? attribute[6] : expression);
+      if (!attributes.has(name)) attributes.set(name, {
+        value: value?.trim() ?? '',
+        decodesEntities: expression === undefined,
+      });
     }
     if (tag === 'base') {
       hasBase ||= attributes.has('href');
@@ -93,24 +102,27 @@ function mediaReferences(text: string, isHtml: boolean) {
     if (tag === 'link') {
       const href = attributes.get('href');
       const srcset = attributes.get('imagesrcset');
-      const rel = attributes.get('rel')?.toLowerCase() ?? '';
-      const as = attributes.get('as')?.toLowerCase() ?? '';
-      const roles = rel.split(/[\t\n\f\r ]+/);
-      const imagePreload = roles.includes('preload') && as === 'image';
+      const rel = attributes.get('rel');
+      const as = attributes.get('as');
+      const roles = (rel?.value ?? '').toLowerCase().split(/[\t\n\f\r ]+/);
+      const isPreload = roles.includes('preload');
+      const imagePreload = isPreload && as?.value.toLowerCase() === 'image';
       // Reject a role that the static scanner cannot classify after HTML decoding.
-      if ((href || srcset) && (rel.includes('&') || (roles.includes('preload') && as.includes('&')))) hasAmbiguousLink = true;
-      if (href && (imagePreload || roles.some(role => imageLinkRoles.has(role)))) refs.add(href);
-      if (srcset && imagePreload) addSrcset(srcset);
+      const ambiguousRole = rel?.decodesEntities && rel.value.includes('&');
+      const ambiguousPreload = isPreload && as?.decodesEntities && as.value.includes('&');
+      if ((href?.value || srcset?.value) && (ambiguousRole || ambiguousPreload)) hasAmbiguousLink = true;
+      if (href?.value && (imagePreload || roles.some(role => imageLinkRoles.has(role)))) addMarkupRef(href.value, href.decodesEntities);
+      if (srcset?.value && imagePreload) addSrcset(srcset.value, srcset.decodesEntities);
       continue;
     }
     const src = attributes.get('src');
     const poster = attributes.get('poster');
     const srcset = attributes.get('srcset');
-    if (src) refs.add(src);
-    if (poster) refs.add(poster);
-    if (srcset) addSrcset(srcset);
+    if (src?.value) addMarkupRef(src.value, src.decodesEntities);
+    if (poster?.value) addMarkupRef(poster.value, poster.decodesEntities);
+    if (srcset?.value) addSrcset(srcset.value, srcset.decodesEntities);
   }
-  return { refs, hasBase, hasAmbiguousLink };
+  return { refs, decodedRefs, hasBase, hasAmbiguousLink };
 }
 
 function hasRequiredCacheDirectives(header: unknown): boolean {
@@ -224,17 +236,20 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     if (textExtension.test(extname(path))) {
       if (/data:(?:image|audio|video)\//i.test(text) || /<svg\b/i.test(text)) fail(isOutput ? 'OUTPUT_EMBEDDED_MEDIA' : 'INPUT_EMBEDDED_MEDIA');
       const isHtml = extname(path).toLowerCase() === '.html';
-      const { refs, hasBase, hasAmbiguousLink } = mediaReferences(text, isHtml);
+      const { refs, decodedRefs, hasBase, hasAmbiguousLink } = mediaReferences(text, isHtml);
       const unclassified = isOutput ? 'OUTPUT_REFERENCE_UNCLASSIFIED' : 'INPUT_REFERENCE_UNCLASSIFIED';
       if (hasAmbiguousLink) fail(unclassified);
       for (const ref of refs) {
+        if ((isHtml || decodedRefs.has(ref)) && ref.split(/[?#]/, 1)[0].includes('&')) {
+          // Compare only paths whose bytes do not depend on attribute decoding.
+          fail(unclassified);
+          continue;
+        }
         const mapped = mappings.get(ref);
         if (!mapped) {
           // A base URL changes which asset a relative or root-relative reference loads.
-          const hasEncodedPath = isHtml && ref.split(/[?#]/, 1)[0].includes('&');
-          if (hasBase || hasEncodedPath || !await exceptionReference(ref, path, isOutput)) fail(unclassified);
-        }
-        else if (!isOutput) {
+          if (hasBase || !await exceptionReference(ref, path, isOutput)) fail(unclassified);
+        } else if (!isOutput) {
           if (!mapped.consumers.includes(path)) fail('CONSUMER_UNDECLARED');
           seenConsumers.add(`${ref}\n${path}`);
         }
@@ -248,7 +263,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
       stdio: 'pipe' as const,
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_NO_REPLACE_OBJECTS: '1' },
     };
-    const tracked = execFileSync('git', ['ls-files', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean);
+    const tracked = execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean);
     for (const path of tracked) {
       if (!normalized(path)) throw new Error('INDEX_PATH_INVALID');
       const fullPath = join(root, path);
@@ -259,7 +274,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
       if (hasOriginalCopy(await readFile(fullPath))) fail('ORIGINAL_TRACKED');
     }
     // The index can contain different bytes from the working tree.
-    for (const line of execFileSync('git', ['ls-files', '--stage', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean)) {
+    for (const line of execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean)) {
       const oid = line.split(' ')[1];
       if (!/^[a-f0-9]{40,64}$/.test(oid)) { fail('INDEX_SCAN_FAILED'); continue; }
       const bytes = execFileSync('git', ['cat-file', 'blob', oid], { ...git, maxBuffer: 100_000_000 });
