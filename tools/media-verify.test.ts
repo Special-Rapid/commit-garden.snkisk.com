@@ -132,6 +132,54 @@ test('matches exact attribute names and preserves static JSX handling', async ()
   await writeFile(join(root, 'dist/index.html'), '<img data-src="/metadata" alt="a > b" src=' + url + '>');
   assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), []);
 }));
+test('checks JSX string literals used as media sources', async () => fixture(async (root, manifest) => {
+  await writeFile(join(root, 'src/example.tsx'), '<img src={ "/unclassified" } />');
+  assert.ok((await verifyMedia(root, manifest)).includes('INPUT_REFERENCE_UNCLASSIFIED'));
+}));
+test('requires exact cache directives and accepts valid quoted age', async () => fixture(async (root, manifest) => {
+  const remote = manifest.assets[0].remote;
+  remote.cacheControl = 'not-public, s-max-age=31536000, not-immutable';
+  assert.ok((await verifyMedia(root, manifest)).includes('REMOTE_UNVERIFIED'));
+  remote.cacheControl = 'extras="x, public, max-age=31536000, immutable, y"';
+  assert.ok((await verifyMedia(root, manifest)).includes('REMOTE_UNVERIFIED'));
+  remote.cacheControl = 'public=, max-age=31536000, immutable=';
+  assert.ok((await verifyMedia(root, manifest)).includes('REMOTE_UNVERIFIED'));
+  remote.cacheControl = 'public, max-age=31536000, immutable, no-store';
+  assert.ok((await verifyMedia(root, manifest)).includes('REMOTE_UNVERIFIED'));
+  remote.cacheControl = 'public, max-age=31536000, immutable, s-maxage=0';
+  assert.ok((await verifyMedia(root, manifest)).includes('REMOTE_UNVERIFIED'));
+  remote.cacheControl = 'PUBLIC, max-age="31536000", immutable, extras="x,y"';
+  assert.deepEqual(await verifyMedia(root, manifest), []);
+}));
+test('rejects an index path with a symlinked working tree parent', async () => fixture(async (root, manifest) => {
+  const trackedDir = join(root, 'tracked');
+  await mkdir(trackedDir);
+  await writeFile(join(trackedDir, 'sample.txt'), 'ordinary tracked file');
+  execFileSync('git', ['add', 'tracked/sample.txt'], { cwd: root });
+  await rm(trackedDir, { recursive: true });
+  await writeFile(join(root, 'originals/sample.txt'), 'another ordinary file');
+  await symlink(join(root, 'originals'), trackedDir);
+  assert.ok((await verifyMedia(root, manifest)).includes('INDEX_SCAN_FAILED'));
+}));
+test('checks staged encodings even when working tree content differs', async () => fixture(async (root, manifest) => {
+  const path = join(root, 'src/staged.ts');
+  for (const encoding of ['base64', 'hex'] as const) {
+    await writeFile(path, "export const original = '" + png.toString(encoding) + "';");
+    execFileSync('git', ['add', 'src/staged.ts'], { cwd: root });
+    await writeFile(path, 'export const original = null;');
+    const failures = await verifyMedia(root, manifest);
+    assert.ok(failures.includes('ORIGINAL_STAGED'), encoding);
+    assert.ok(!failures.includes('ORIGINAL_TRACKED'), encoding);
+  }
+}));
+test('blocks when an index blob is missing from the local repository', async () => fixture(async (root, manifest) => {
+  await writeFile(join(root, 'tracked.txt'), 'ordinary tracked file');
+  const missing = execFileSync('git', ['hash-object', '--stdin'], {
+    cwd: root, input: 'a file that was not stored', encoding: 'utf8',
+  }).trim();
+  execFileSync('git', ['update-index', '--add', '--cacheinfo', '100644,' + missing + ',tracked.txt'], { cwd: root });
+  assert.ok((await verifyMedia(root, manifest)).includes('INDEX_SCAN_FAILED'));
+}));
 test('同じbytesを例外とruntime原本に二重分類できない', async () => fixture(async (root, manifest) => {
   await mkdir(join(root, 'public'));
   await writeFile(join(root, 'public/icon.png'), png);

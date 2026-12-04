@@ -37,7 +37,7 @@ approved mechanismは`api.snkisk.com/assets:publish`に限定する。担当者�
 
 - `src`、`public`、`static`、`index.html`、`suspended`を走査する。未存在の任意directoryは空として扱うが、`src`と`index.html`の欠落やsymlinkは拒否する。
 - 素材拡張子・代表的なバイナリsignature、直接記述されたmedia URL・相対path、CSS URL、HTML media属性、data URI、inline SVGを検出する。
-- 原本のdigestと保存bytesを確認し、入力・出力に同じbytes・base64・hexがないこと、およびtracked/staged blobに原本がないことを照合する。
+- 原本のdigestと保存bytesを確認し、入力・出力に同じbytes・base64・hexがないこと、およびtracked/staged blobに原本や復元可能な埋め込みがないことを照合する。ローカルにないGit blobは取得せず、検証を停止する。
 - Git所有の例外は明示承認とファイル全体のdigestに結び付ける。入力の変更・消失と、出力素材のbytes変更は拒否する。出力にある完全一致copyのみ許容する。例外のlocal参照は走査対象内の実ファイルへ解決し、digestで照合する。同じbytesをruntime原本と例外に二重分類できない。例外の選定をコマンドに任せない。
 
 動的に組み立てたURL、任意の難読化・圧縮・画像変換、実際のrender結果はこの静的走査だけでは網羅できない。保存証跡は信頼する入力であり、remoteへ再アクセスして検証し直すものではない。`PASS`は指定された証跡との照合成功を表し、upload許可、clean buildの実行証明、公開前レビュー、実画面確認を代替しない。現在の既存mediaについても証跡・原本・例外記録が揃わなければdelivery完了にしない。

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
-import { resolve, relative, extname, join, dirname } from 'node:path';
+import { resolve, relative, extname, join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -34,11 +34,18 @@ function signature(bytes: Buffer): boolean {
     || /^(?:<\?xml[^>]*>\s*)?<svg\b/i.test(start) || /^(?:ID3|OggS|fLaC)/.test(start)
     || hex.startsWith('00000100') || hex.startsWith('00000200');
 }
+async function assertLocalParents(root: string, path: string) {
+  const parents = relative(root, dirname(path));
+  if (!parents) return;
+  let parent = root;
+  for (const segment of parents.split(sep)) {
+    parent = join(parent, segment);
+    if ((await lstat(parent)).isSymbolicLink()) throw new Error('SYMLINK_REJECTED');
+  }
+}
 async function filesUnder(root: string, entry: string, required: boolean): Promise<string[]> {
   const path = join(root, entry);
-  for (let parent = dirname(path); parent !== root; parent = dirname(parent)) {
-    if (parent === dirname(parent) || (await lstat(parent)).isSymbolicLink()) throw new Error('SYMLINK_REJECTED');
-  }
+  await assertLocalParents(root, path);
   let info;
   try { info = await lstat(path); } catch (error) {
     if (!required && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -62,9 +69,9 @@ function mediaReferences(text: string, isHtml: boolean): string[] {
     if (!match[1].startsWith('#')) refs.add(match[1]);
   }
   for (const element of text.matchAll(/<(?:img|video|audio|source)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
-    for (const attribute of element[1].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g)) {
+    for (const attribute of element[1].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|([^\s"'=<>\x60]+)))?/g)) {
       const name = attribute[1].toLowerCase();
-      const value = (attribute[2] ?? attribute[3] ?? (isHtml ? attribute[4] : undefined))?.trim();
+      const value = (attribute[2] ?? attribute[3] ?? (isHtml ? attribute[6] : attribute[4] ?? attribute[5]))?.trim();
       if (!value) continue;
       if (name === 'srcset') {
         for (const candidate of value.split(',')) {
@@ -75,6 +82,28 @@ function mediaReferences(text: string, isHtml: boolean): string[] {
     }
   }
   return [...refs];
+}
+
+function hasRequiredCacheDirectives(header: unknown): boolean {
+  if (typeof header !== 'string') return false;
+  const parts = header.match(/(?:[^",]|"(?:[^"\\]|\\.)*")*(?:,|$)/g) ?? [];
+  if (parts.join('') !== header) return false;
+  const directives = new Map<string, string | null>();
+  for (const part of parts) {
+    const directive = part.replace(/,$/, '').trim();
+    if (!directive) continue;
+    const [name, ...value] = directive.split('=');
+    const key = name.trim().toLowerCase();
+    if (directives.has(key)) return false;
+    directives.set(key, value.length ? value.join('=').trim() : null);
+  }
+  const oneYear = ['31536000', '"31536000"'];
+  const age = directives.get('max-age');
+  const sharedAge = directives.get('s-maxage');
+  return directives.get('public') === null && directives.get('immutable') === null
+    && typeof age === 'string' && oneYear.includes(age)
+    && (sharedAge === undefined || (typeof sharedAge === 'string' && oneYear.includes(sharedAge)))
+    && !['private', 'no-cache', 'no-store'].some(directive => directives.has(directive));
 }
 
 /** 非送信の照合。manifestは保存証跡であり、remoteへ再検証を行うものではない。 */
@@ -103,7 +132,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     if (asset.dryRun?.approved !== true || asset.dryRun.mechanism !== 'api.snkisk.com/assets:publish' || asset.dryRun.url !== asset.url) fail('UPLOADER_UNCONFIRMED');
     const expectedMime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
     if (!expectedMime[extname(key).toLowerCase()] || asset.remote?.url !== asset.url || asset.remote.status !== 200 || asset.remote.contentType !== expectedMime[extname(key).toLowerCase()]
-      || !/\bimmutable\b/i.test(asset.remote.cacheControl) || !/\bpublic\b/i.test(asset.remote.cacheControl) || !/\bmax-age=31536000\b/i.test(asset.remote.cacheControl)) fail('REMOTE_UNVERIFIED');
+      || !hasRequiredCacheDirectives(asset.remote.cacheControl)) fail('REMOTE_UNVERIFIED');
     const times = [asset.dryRun?.at, asset.remote?.at, asset.switchedAt];
     if (times.some(time => !validTime(time)) || Date.parse(times[0]) > Date.parse(times[1]) || Date.parse(times[1]) > Date.parse(times[2])) fail('ORDER_INVALID');
     if (output && (!builtAt || !validTime(builtAt) || Date.parse(asset.switchedAt) > Date.parse(builtAt))) fail('BUILD_ORDER_INVALID');
@@ -148,6 +177,10 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     }
     return false;
   }
+  function hasOriginalCopy(bytes: Buffer, text = bytes.toString('utf8')): boolean {
+    return originals.some(original => bytes.includes(original)
+      || text.includes(original.toString('base64')) || text.includes(original.toString('hex')));
+  }
   async function scan(path: string, isOutput: boolean) {
     const bytes = await readFile(join(root, path));
     const text = bytes.toString('utf8');
@@ -158,7 +191,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
       return;
     }
     if (mediaExtension.test(path) || signature(bytes)) fail(isOutput ? 'OUTPUT_LOCAL_MEDIA' : 'INPUT_LOCAL_MEDIA');
-    if (originals.some(original => bytes.includes(original) || text.includes(original.toString('base64')) || text.includes(original.toString('hex')))) fail(isOutput ? 'OUTPUT_ORIGINAL_COPY' : 'INPUT_ORIGINAL_COPY');
+    if (hasOriginalCopy(bytes, text)) fail(isOutput ? 'OUTPUT_ORIGINAL_COPY' : 'INPUT_ORIGINAL_COPY');
     if (textExtension.test(extname(path))) {
       if (/data:(?:image|audio|video)\//i.test(text) || /<svg\b/i.test(text)) fail(isOutput ? 'OUTPUT_EMBEDDED_MEDIA' : 'INPUT_EMBEDDED_MEDIA');
       for (const ref of mediaReferences(text, extname(path).toLowerCase() === '.html')) {
@@ -175,20 +208,27 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
   }
   for (const path of inputFiles) await scan(path, false);
   try {
-    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean);
+    const git = {
+      cwd: root,
+      stdio: 'pipe' as const,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_NO_REPLACE_OBJECTS: '1' },
+    };
+    const tracked = execFileSync('git', ['ls-files', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean);
     for (const path of tracked) {
-      const info = await lstat(join(root, path));
+      if (!normalized(path)) throw new Error('INDEX_PATH_INVALID');
+      const fullPath = join(root, path);
+      await assertLocalParents(root, fullPath);
+      const info = await lstat(fullPath);
       if (!info.isFile() || info.isSymbolicLink()) continue;
       if (info.size > 100_000_000) { fail('INDEX_SCAN_LIMIT'); continue; }
-      const bytes = await readFile(join(root, path));
-      if (originals.some(original => digest(bytes) === digest(original))) fail('ORIGINAL_TRACKED');
+      if (hasOriginalCopy(await readFile(fullPath))) fail('ORIGINAL_TRACKED');
     }
-    // working treeとは異なるstaged blobも照合する。
-    for (const line of execFileSync('git', ['ls-files', '--stage', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean)) {
+    // The index can contain different bytes from the working tree.
+    for (const line of execFileSync('git', ['ls-files', '--stage', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean)) {
       const oid = line.split(' ')[1];
       if (!/^[a-f0-9]{40,64}$/.test(oid)) { fail('INDEX_SCAN_FAILED'); continue; }
-      const bytes = execFileSync('git', ['cat-file', 'blob', oid], { cwd: root, maxBuffer: 100_000_000 });
-      if (originals.some(original => digest(bytes) === digest(original))) fail('ORIGINAL_STAGED');
+      const bytes = execFileSync('git', ['cat-file', 'blob', oid], { ...git, maxBuffer: 100_000_000 });
+      if (hasOriginalCopy(bytes)) fail('ORIGINAL_STAGED');
     }
   } catch { fail('INDEX_SCAN_FAILED'); }
   for (const path of exceptions.keys()) if (!seenExceptions.has(path)) fail('EXCEPTION_MISSING');
