@@ -119,6 +119,19 @@ test('mediaタグの全属性とsrcset候補を確認する', async () => fixtur
   await writeFile(join(root, 'dist/index.html'), `<img srcset="${url} 1x, /unclassified 2x">`);
   assert.ok((await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z')).includes('OUTPUT_REFERENCE_UNCLASSIFIED'));
 }));
+test('checks unquoted HTML and multiline srcset references', async () => fixture(async (root, manifest) => {
+  await writeFile(join(root, 'index.html'), '<img src=/unclassified>');
+  assert.ok((await verifyMedia(root, manifest)).includes('INPUT_REFERENCE_UNCLASSIFIED'));
+
+  await writeFile(join(root, 'index.html'), '<html></html>');
+  await writeFile(join(root, 'dist/index.html'), '<img srcset="' + url + ' 1x,\n /unclassified 2x">');
+  assert.ok((await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z')).includes('OUTPUT_REFERENCE_UNCLASSIFIED'));
+}));
+test('matches exact attribute names and preserves static JSX handling', async () => fixture(async (root, manifest) => {
+  await writeFile(join(root, 'src/example.tsx'), '<img src={image} />');
+  await writeFile(join(root, 'dist/index.html'), '<img data-src="/metadata" alt="a > b" src=' + url + '>');
+  assert.deepEqual(await verifyMedia(root, manifest, 'dist', '2026-10-10T03:00:00Z'), []);
+}));
 test('同じbytesを例外とruntime原本に二重分類できない', async () => fixture(async (root, manifest) => {
   await mkdir(join(root, 'public'));
   await writeFile(join(root, 'public/icon.png'), png);

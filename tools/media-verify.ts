@@ -52,7 +52,7 @@ async function filesUnder(root: string, entry: string, required: boolean): Promi
   for (const child of (await readdir(path)).sort()) paths.push(...await filesUnder(root, join(entry, child), true));
   return paths;
 }
-function mediaReferences(text: string): string[] {
+function mediaReferences(text: string, isHtml: boolean): string[] {
   const refs = new Set<string>();
   for (const match of text.matchAll(/https?:\/\/[^\s'"`<>)}]+/g)) {
     if (mediaExtension.test(match[0])) refs.add(match[0]);
@@ -61,11 +61,17 @@ function mediaReferences(text: string): string[] {
   for (const match of text.matchAll(/url\(\s*['"]?([^)'"\s]+)['"]?\s*\)/gi)) {
     if (!match[1].startsWith('#')) refs.add(match[1]);
   }
-  for (const element of text.matchAll(/<(?:img|video|audio|source)\b[^>]*>/gi)) {
-    for (const attribute of element[0].matchAll(/\b(src|poster|srcset)\s*=\s*(['"])(.*?)\2/gi)) {
-      if (attribute[1].toLowerCase() === 'srcset') {
-        for (const candidate of attribute[3].split(',')) refs.add(candidate.trim().split(/\s+/)[0]);
-      } else refs.add(attribute[3]);
+  for (const element of text.matchAll(/<(?:img|video|audio|source)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
+    for (const attribute of element[1].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g)) {
+      const name = attribute[1].toLowerCase();
+      const value = (attribute[2] ?? attribute[3] ?? (isHtml ? attribute[4] : undefined))?.trim();
+      if (!value) continue;
+      if (name === 'srcset') {
+        for (const candidate of value.split(',')) {
+          const reference = candidate.trim().split(/\s+/)[0];
+          if (reference) refs.add(reference);
+        }
+      } else if (name === 'src' || name === 'poster') refs.add(value);
     }
   }
   return [...refs];
@@ -155,7 +161,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     if (originals.some(original => bytes.includes(original) || text.includes(original.toString('base64')) || text.includes(original.toString('hex')))) fail(isOutput ? 'OUTPUT_ORIGINAL_COPY' : 'INPUT_ORIGINAL_COPY');
     if (textExtension.test(extname(path))) {
       if (/data:(?:image|audio|video)\//i.test(text) || /<svg\b/i.test(text)) fail(isOutput ? 'OUTPUT_EMBEDDED_MEDIA' : 'INPUT_EMBEDDED_MEDIA');
-      for (const ref of mediaReferences(text)) {
+      for (const ref of mediaReferences(text, extname(path).toLowerCase() === '.html')) {
         const mapped = mappings.get(ref);
         if (!mapped) {
           if (!await exceptionReference(ref, path, isOutput)) fail(isOutput ? 'OUTPUT_REFERENCE_UNCLASSIFIED' : 'INPUT_REFERENCE_UNCLASSIFIED');
