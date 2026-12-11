@@ -26,5 +26,8 @@
     "typescript": "latest",
     "vitest": "4.1.12",
     "wrangler": "4.171.0"
+  },
+  "overrides": {
+    "undici": "7.30.4"
   }
 }
