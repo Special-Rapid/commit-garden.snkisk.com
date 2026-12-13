@@ -9,7 +9,7 @@ export function flattenContributionWeeks(weeks: ContributionWeek[]): Contributio
 
 export function calculateCurrentStreak(days: ContributionDay[]): number {
   let streak = 0;
-  for (let index = days.length - 1; index >= 0 && days[index].count > 0; index -= 1) streak += 1;
+  for (let index = days.length - 1; index >= 0 && (days[index]?.count ?? 0) > 0; index -= 1) streak += 1;
   return streak;
 }
 
@@ -39,9 +39,11 @@ export function calculateMostContributionDay(days: ContributionDay[]): { date: s
 }
 
 export function calculateMostActiveWeekday(days: ContributionDay[]) {
-  const totals = Array.from({ length: 7 }, () => 0);
-  days.forEach((day) => { totals[day.weekday] += day.count; });
-  if (days.length === 0 || totals.every((total) => total === 0)) return null;
-  const weekday = totals.reduce((winner, total, index) => (total > totals[winner] ? index : winner), 0);
-  return { weekday, label: weekdayLabels[weekday], total: totals[weekday] };
+  const totals = weekdayLabels.map((label, weekday) => ({ label, weekday, total: 0 }));
+  for (const day of days) {
+    const row = totals[day.weekday];
+    if (row) row.total += day.count;
+  }
+  const best = totals.reduce((winner, row) => row.total > winner.total ? row : winner);
+  return best.total === 0 ? null : best;
 }
