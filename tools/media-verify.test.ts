@@ -10,7 +10,8 @@ import { verifyMedia, type Manifest } from './media-verify.ts';
 const png = Buffer.from('89504e470d0a1a0a0000000049454e44ae426082', 'hex');
 const sha = createHash('sha256').update(png).digest('hex');
 const url = `https://images.snkisk.com/commit-garden.snkisk.com/images/${sha}.png`;
-async function fixture(run: (root: string, manifest: Manifest) => Promise<void>) {
+type FixtureManifest = Omit<Manifest, 'assets'> & { assets: [Manifest['assets'][number]] };
+async function fixture(run: (root: string, manifest: FixtureManifest) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'garden-media-'));
   try {
     await mkdir(join(root, 'src'));
@@ -21,7 +22,7 @@ async function fixture(run: (root: string, manifest: Manifest) => Promise<void>)
     await writeFile(join(root, 'src/image.ts'), `export const image = '${url}';`);
     await writeFile(join(root, 'dist/index.html'), `<img src="${url}">`);
     execFileSync('git', ['init', '-q'], { cwd: root });
-    const manifest: Manifest = { version: 1, exceptions: [], assets: [{
+    const manifest: FixtureManifest = { version: 1, exceptions: [], assets: [{
       source: 'originals/p.png', sha256: sha, url, consumers: ['src/image.ts'],
       dryRun: { at: '2026-10-10T00:00:00Z', url, mechanism: 'api.snkisk.com/assets:publish', approved: true },
       remote: { at: '2026-10-10T01:00:00Z', url, status: 200, contentType: 'image/png', cacheControl: 'public, max-age=31536000, immutable' },
@@ -101,17 +102,19 @@ test('例外参照は存在する承認済みbytesだけに限定する', async 
   }
 }));
 test('文字列falseをdry-run承認として扱わない', async () => fixture(async (root, manifest) => {
-  manifest.assets[0].dryRun.approved = 'false' as unknown as boolean;
-  assert.ok((await verifyMedia(root, manifest)).includes('UPLOADER_UNCONFIRMED'));
+  const asset = manifest.assets[0];
+  const input = { ...manifest, assets: [{ ...asset, dryRun: { ...asset.dryRun, approved: 'false' } }] };
+  assert.ok((await verifyMedia(root, input)).includes('UPLOADER_UNCONFIRMED'));
 }));
 test('未対応MIMEのURLとcontentType欠落をPASSにしない', async () => fixture(async (root, manifest) => {
   const avif = url.replace(/\.png$/, '.avif');
   manifest.assets[0].url = avif;
   manifest.assets[0].dryRun.url = avif;
   manifest.assets[0].remote.url = avif;
-  manifest.assets[0].remote.contentType = undefined as unknown as string;
+  const asset = manifest.assets[0];
+  const input = { ...manifest, assets: [{ ...asset, remote: { ...asset.remote, contentType: undefined } }] };
   await writeFile(join(root, 'src/image.ts'), `export const image = '${avif}';`);
-  assert.ok((await verifyMedia(root, manifest)).includes('REMOTE_UNVERIFIED'));
+  assert.ok((await verifyMedia(root, input)).includes('REMOTE_UNVERIFIED'));
 }));
 test('mediaタグの全属性とsrcset候補を確認する', async () => fixture(async (root, manifest) => {
   await writeFile(join(root, 'dist/index.html'), `<video poster="/unclassified" src="${url}"></video>`);
@@ -281,4 +284,18 @@ test('tracked原本とworking treeを書き換えたstaged原本を拒否する'
   failures = await verifyMedia(root, manifest);
   assert.ok(!failures.includes('ORIGINAL_TRACKED'));
   assert.ok(failures.includes('ORIGINAL_STAGED'));
+}));
+test('reject malformed evidence fields before accessing local files', async () => fixture(async (root, manifest) => {
+  const asset = manifest.assets[0];
+  const invalid = [
+    [{ ...manifest, assets: [{ ...asset, source: 7 }] }, 'ASSET_INVALID'],
+    [{ ...manifest, assets: [{ ...asset, keyApproval: 1 }] }, 'ASSET_INVALID'],
+    [{ ...manifest, assets: [{ ...asset, dryRun: null }] }, 'UPLOADER_UNCONFIRMED'],
+    [{ ...manifest, assets: [{ ...asset, remote: { ...asset.remote, at: [] } }] }, 'REMOTE_UNVERIFIED'],
+    [{ ...manifest, exceptions: [{ path: 'public/icon.png', sha256: '1'.repeat(64), approval: {} }] }, 'EXCEPTION_INVALID'],
+    [null, 'MANIFEST_INVALID'],
+  ] as const;
+  for (const [input, expected] of invalid) {
+    assert.ok((await verifyMedia(root, input)).includes(expected));
+  }
 }));
