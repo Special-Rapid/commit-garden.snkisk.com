@@ -6,7 +6,7 @@ import { usePreferences } from '../lib/preferences';
 export function StatsGrid({ calendar, stats }: Pick<CommitGardenResponse, 'calendar' | 'stats'>) {
   const { locale } = usePreferences();
   const ja = locale === 'ja';
-  const days = ja ? '日' : ' days';
+  const days = ja ? '日' : stats.currentStreak === 1 ? ' day' : ' days';
   return <section className="stats-grid" aria-label={ja ? 'Contributionの統計' : 'Contribution statistics'}>
     <StatCard label={ja ? '合計Contribution' : 'Total Contributions'} value={calendar.totalContributions.toLocaleString(locale === 'ja' ? 'ja-JP' : 'en')} detail={ja ? 'この1年間' : 'in this garden year'} tone="leaf" />
     <StatCard label={ja ? '現在の連続日数' : 'Current Streak'} value={`${stats.currentStreak}${days}`} detail={ja ? '連続して活動した日数' : 'consecutive active days'} tone="flower" />

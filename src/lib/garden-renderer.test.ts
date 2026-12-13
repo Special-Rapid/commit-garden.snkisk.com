@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGardenDays, createGardenWeeks, gardenWeekdayAt, selectedGardenPosition } from './garden-renderer';
+import { createGardenDays, createGardenWeeks, gardenColumns, gardenWeekdayAt, selectedGardenPosition } from './garden-renderer';
 
 const days = Array.from({ length: 14 }, (_, index) => ({
   date: `2026-01-${String(index + 1).padStart(2, '0')}`,
@@ -31,5 +31,18 @@ describe('garden renderer projection', () => {
     expect(projection).toHaveLength(days.length);
     expect(projection[0]).toMatchObject({ dry: true, week: 0, weekday: 0 });
     expect(projection[1]).toMatchObject({ dry: false, count: 2, week: 0, weekday: 1 });
+  });
+});
+
+describe('garden hit testing', () => {
+  it.each([160, 288, 358, 423, 424, 706.5625, 1110, 1440])('keeps rings and hit targets aligned at width %d', (width) => {
+    const { centre, radius, weekAt } = gardenColumns(width);
+    expect(centre(0) - radius - 1).toBeGreaterThan(0);
+    expect(centre(52) + radius + 1).toBeLessThan(width);
+    expect(weekAt(0)).toBe(0);
+    expect(weekAt(width)).toBe(52);
+    for (let week = 0; week <= 52; week++) {
+      expect(weekAt(Math.round(centre(week)))).toBe(week);
+    }
   });
 });
