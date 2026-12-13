@@ -10,7 +10,8 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "media:verify": "node tools/media-verify.ts",
-    "media:test": "vitest run tools/media-verify.test.ts"
+    "media:test": "vitest run tools/media-verify.test.ts",
+    "qa:garden": "vitest run --config qa/vitest.config.ts"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
@@ -21,8 +22,13 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261201.1",
     "@types/node": "latest",
+    "@types/pngjs": "6.0.5",
     "@types/react": "latest",
     "@types/react-dom": "latest",
+    "axe-core": "4.14.1",
+    "pixelmatch": "7.2.0",
+    "playwright": "1.64.0",
+    "pngjs": "7.0.0",
     "typescript": "latest",
     "vitest": "4.1.12",
     "wrangler": "4.171.0"
