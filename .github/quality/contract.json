@@ -1,0 +1,6 @@
+{
+  "project": "tsconfig.node.json",
+  "type": "Parameters<typeof import('./server/github-budget.js').reserveGitHubRequest>[1]",
+  "accept": "1000",
+  "reject": "'late'"
+}
