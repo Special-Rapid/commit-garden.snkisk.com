@@ -26,14 +26,14 @@ export function seeded(seed: number, offset = 0) {
 }
 
 export function createGardenWeeks(days: ContributionDay[], leadingBlanks: number): GardenWeek[] {
-  const grouped = Array.from({ length: 53 }, () => [] as ContributionDay[]);
+  const grouped = Array.from({ length: 53 }, (): ContributionDay[] => []);
   days.forEach((day, index) => grouped[Math.floor((index + leadingBlanks) / 7)]?.push(day));
   const totals = grouped.map((weekDays) => weekDays.reduce((sum, day) => sum + day.count, 0));
   const maximum = Math.max(...totals, 1);
 
   return grouped.map((weekDays, week) => {
     const total = totals[week] ?? 0;
-    const peak = weekDays.reduce((best, day) => day.count > best.count ? day : best, weekDays[0]);
+    const peak = weekDays.reduce<ContributionDay | undefined>((best, day) => !best || day.count > best.count ? day : best, undefined);
     const average = total / Math.max(weekDays.length, 1);
     return {
       activity: Math.min(1, total / maximum),
@@ -57,6 +57,20 @@ export function createGardenDays(days: ContributionDay[], leadingBlanks: number)
     week: Math.floor((index + leadingBlanks) / 7),
     weekday: day.weekday,
   }));
+}
+
+// Keep the first and last rings inside the canvas. Space the 53 week
+// centres between those two points, even on screens narrower than 424 px.
+export function gardenColumns(width: number) {
+  const inset = Math.min(width / 4, Math.max(12, width / 106 + 2));
+  const step = (width - 2 * inset) / 52;
+  const radius = Math.max(0, Math.min(inset - 2, Math.max(10, step * .55)));
+  return {
+    step,
+    radius,
+    centre: (week: number) => inset + week * step,
+    weekAt: (x: number) => step <= 0 ? 0 : Math.max(0, Math.min(52, Math.round((x - inset) / step))),
+  };
 }
 
 export function selectedGardenPosition(index: number, leadingBlanks: number) {

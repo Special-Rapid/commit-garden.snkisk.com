@@ -1,6 +1,6 @@
-import { calculateAveragePerDay, calculateCurrentStreak, calculateDryDays, calculateLongestStreak, calculateMostActiveWeekday, calculateMostContributionDay, flattenContributionWeeks } from '../src/lib/stats.ts';
+import { isCount, isRow, readContributionUser } from '../src/lib/calendar-contract.ts';
 import { isValidGitHubUsername } from '../src/lib/dates.ts';
-import type { ApiError, CommitGardenResponse, ContributionDay, ContributionLevel } from '../src/lib/types.ts';
+import type { ApiError, CommitGardenResponse } from '../src/lib/types.ts';
 
 const maxCacheEntries = 256;
 const cache = new Map<string, { expiresAt: number; data: CommitGardenResponse }>();
@@ -10,8 +10,6 @@ const query = `query CommitGarden($login: String!, $from: DateTime!, $to: DateTi
     contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel color weekday } } }
   }} rateLimit { remaining resetAt }
 }`;
-
-type GraphQLResponse = { data?: { user: { login: string; name: string | null; avatarUrl: string; url: string; contributionsCollection: { contributionCalendar: { totalContributions: number; weeks: Array<{ contributionDays: Array<{ date: string; contributionCount: number; contributionLevel: ContributionLevel; color: string; weekday: number }> }> } } } | null; rateLimit?: { remaining: number } }; errors?: Array<{ type?: string; message: string }> };
 
 export class GitHubApiError extends Error {
   constructor(public readonly code: ApiError['error']['code'], message: string, public readonly retryable: boolean) { super(message); }
@@ -48,34 +46,36 @@ export async function getCommitGardenData(
   } catch {
     throw new GitHubApiError('NETWORK_ERROR', 'Could not reach GitHub. Please try again.', true);
   }
-  let responseText = '';
-  let payload: GraphQLResponse;
-  try {
-    responseText = await response.text();
-    payload = JSON.parse(responseText) as GraphQLResponse;
-  } catch {
-    console.error('[commit-garden] GitHub GraphQL returned non-JSON', { status: response.status, contentType: response.headers.get('content-type'), bodyPrefix: responseText.slice(0, 120) });
-    throw new GitHubApiError('UPSTREAM_ERROR', 'GitHub returned an unreadable response.', true);
-  }
+  const invalid = () => new GitHubApiError('UPSTREAM_ERROR', 'GitHub returned an unreadable response.', true);
+  const limited = () => new GitHubApiError('RATE_LIMITED', 'GitHub API rate limit reached. Please try again later.', true);
   if (response.status === 401) throw new GitHubApiError('TOKEN_INVALID', 'The server GitHub API token is invalid or expired.', false);
   const hasReadUserScope = (response.headers.get('x-oauth-scopes') ?? '').split(',').map((scope) => scope.trim()).includes('read:user');
   if (hasReadUserScope) throw new GitHubApiError('TOKEN_INVALID', 'The server GitHub token has read:user scope, which is not allowed for public-only data.', false);
-  const isRateLimited = response.headers.get('x-ratelimit-remaining') === '0' || payload.data?.rateLimit?.remaining === 0 || payload.errors?.some((error) => /rate limit/i.test(error.message));
-  if (isRateLimited) throw new GitHubApiError('RATE_LIMITED', 'GitHub API rate limit reached. Please try again later.', true);
+  if (response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0') throw limited();
+
+  let payload: unknown;
+  try { payload = await response.json(); }
+  catch { throw invalid(); }
+  if (!isRow(payload)) throw invalid();
+  const { errors, data: result } = payload;
+  if (errors !== undefined) {
+    if (!Array.isArray(errors)) throw invalid();
+    for (const error of errors) {
+      if (!isRow(error) || typeof error['message'] !== 'string') throw invalid();
+      if (/rate limit/i.test(error['message'])) throw limited();
+    }
+  }
+  if (isRow(result) && result['rateLimit'] !== undefined && result['rateLimit'] !== null) {
+    if (!isRow(result['rateLimit']) || !isCount(result['rateLimit']['remaining'])) throw invalid();
+    if (result['rateLimit']['remaining'] === 0) throw limited();
+  }
   if (response.status === 403) throw new GitHubApiError('UPSTREAM_ERROR', 'GitHub rejected this request. Please try again later.', true);
   if (!response.ok) throw new GitHubApiError('UPSTREAM_ERROR', 'GitHub could not process this request.', true);
-  if (payload.errors?.length) throw new GitHubApiError('UPSTREAM_ERROR', 'GitHub could not complete this request. Please try again.', true);
-  if (!payload.data?.user) throw new GitHubApiError('NOT_FOUND', `GitHub user “${login}” was not found.`, false);
-  const calendar = payload.data.user.contributionsCollection.contributionCalendar;
-  const days = flattenContributionWeeks(calendar.weeks.map((week) => ({ contributionDays: week.contributionDays.map((day): ContributionDay => ({ date: day.date, count: day.contributionCount, level: day.contributionLevel, color: day.color, weekday: day.weekday })) })));
-  const weekdaySample = days[0];
-  if (weekdaySample) console.info('[commit-garden] GitHub weekday sample', { date: weekdaySample.date, weekday: weekdaySample.weekday });
-  const data: CommitGardenResponse = {
-    user: { login: payload.data.user.login, name: payload.data.user.name, avatarUrl: payload.data.user.avatarUrl, url: payload.data.user.url },
-    range: { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10), days: days.length },
-    calendar: { totalContributions: calendar.totalContributions, days },
-    stats: { currentStreak: calculateCurrentStreak(days), longestStreak: calculateLongestStreak(days), averagePerDay: calculateAveragePerDay(calendar.totalContributions, days), mostContributionDay: calculateMostContributionDay(days), mostActiveWeekday: calculateMostActiveWeekday(days), dryDays: calculateDryDays(days) },
-  };
+  if (Array.isArray(errors) && errors.length) throw new GitHubApiError('UPSTREAM_ERROR', 'GitHub could not complete this request. Please try again.', true);
+  if (!isRow(result)) throw invalid();
+  if (result['user'] === null) throw new GitHubApiError('NOT_FOUND', `GitHub user “${login}” was not found.`, false);
+  const data = readContributionUser(result['user'], login, from.toISOString().slice(0, 10), to.toISOString().slice(0, 10));
+  if (!data) throw invalid();
   if (!cache.has(key) && cache.size >= maxCacheEntries) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);

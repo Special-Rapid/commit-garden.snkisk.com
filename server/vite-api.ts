@@ -6,7 +6,7 @@ export function createGitHubApiMiddleware(token: string | undefined): Plugin {
     server.middlewares.use('/api', async (request, response) => {
       const url = new URL(request.url ?? '/', 'http://localhost');
       const match = url.pathname.match(/^\/github\/([^/]+)$/);
-      if (!match || request.method !== 'GET') {
+      if (!match?.[1] || request.method !== 'GET') {
         const code = request.method === 'GET' ? 'API_NOT_FOUND' : 'METHOD_NOT_ALLOWED';
         response.statusCode = request.method === 'GET' ? 404 : 405;
         response.setHeader('content-type', 'application/json');

@@ -19,9 +19,14 @@ describe('GitHub API errors', () => {
   });
 
   it('identifies the service to GitHub GraphQL', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: { user: null }, errors: [{ message: 'Internal error' }] }), { status: 200 }));
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ data: { user: null }, errors: [{ message: 'Internal error' }] }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     await expect(getCommitGardenData('user-agent-fixture', 'token')).rejects.toMatchObject({ code: 'UPSTREAM_ERROR', retryable: true });
-    expect(fetchMock).toHaveBeenCalledWith('https://api.github.com/graphql', expect.objectContaining({ headers: expect.objectContaining({ 'user-agent': 'commit-garden.snkisk.com' }) }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const call = fetchMock.mock.calls[0];
+    if (!call) throw new Error('Missing outbound request');
+    const [target, options] = call;
+    expect(target).toBe('https://api.github.com/graphql');
+    expect(new Headers(options?.headers).get('user-agent')).toBe('commit-garden.snkisk.com');
   });
 });

@@ -48,7 +48,7 @@ async function filesUnder(root: string, entry: string, required: boolean): Promi
   await assertLocalParents(root, path);
   let info;
   try { info = await lstat(path); } catch (error) {
-    if (!required && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    if (!required && isRecord(error) && error['code'] === 'ENOENT') return [];
     throw new Error('INPUT_MISSING');
   }
   if (info.isSymbolicLink()) throw new Error('SYMLINK_REJECTED');
@@ -60,6 +60,12 @@ async function filesUnder(root: string, entry: string, required: boolean): Promi
   return paths;
 }
 const imageLinkRoles = new Set(['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'apple-touch-startup-image', 'mask-icon', 'image_src']);
+function requiredGroup(match: RegExpMatchArray, index: number) {
+  const value = match[index];
+  if (value === undefined) throw new Error('Missing media reference group');
+  return value;
+}
+
 function mediaReferences(text: string, isHtml: boolean) {
   const refs = new Set<string>();
   const decodedRefs = new Set<string>();
@@ -78,16 +84,17 @@ function mediaReferences(text: string, isHtml: boolean) {
   for (const match of text.matchAll(/https?:\/\/[^\s'"`<>)}]+/g)) {
     if (mediaExtension.test(match[0])) refs.add(match[0]);
   }
-  for (const match of text.matchAll(/(?:['"`])([^'"`\s]+\.(?:png|jpe?g|gif|webp|svg|avif|ico|mp4|mov|webm|mp3|wav|ogg|flac)(?:[?#][^'"`\s]*)?)(?:['"`])/gi)) refs.add(match[1]);
+  for (const match of text.matchAll(/(?:['"`])([^'"`\s]+\.(?:png|jpe?g|gif|webp|svg|avif|ico|mp4|mov|webm|mp3|wav|ogg|flac)(?:[?#][^'"`\s]*)?)(?:['"`])/gi)) refs.add(requiredGroup(match, 1));
   for (const match of text.matchAll(/url\(\s*['"]?([^)'"\s]+)['"]?\s*\)/gi)) {
-    if (!match[1].startsWith('#')) refs.add(match[1]);
+    const value = requiredGroup(match, 1);
+    if (!value.startsWith('#')) refs.add(value);
   }
   for (const element of text.matchAll(/<(img|video|audio|source|link|base|input)(?=[\t\n\f\r />])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
-    const tag = element[1].toLowerCase();
+    const tag = requiredGroup(element, 1).toLowerCase();
     if (!isHtml && tag === 'base') continue;
     const attributes = new Map<string, { value: string; decodesEntities: boolean }>();
-    for (const attribute of element[2].matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|([^\s"'=<>\x60]+)))?/g)) {
-      const name = attribute[1].toLowerCase();
+    for (const attribute of requiredGroup(element, 2).matchAll(/\s+([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|([^\s"'=<>\x60]+)))?/g)) {
+      const name = requiredGroup(attribute, 1).toLowerCase();
       const expression = !isHtml ? attribute[4] ?? attribute[5] : undefined;
       const value = attribute[2] ?? attribute[3] ?? (isHtml ? attribute[6] : expression);
       if (!attributes.has(name)) attributes.set(name, {
@@ -139,7 +146,7 @@ function hasRequiredCacheDirectives(header: unknown): boolean {
   for (const part of parts) {
     const directive = part.replace(/,$/, '').trim();
     if (!directive) continue;
-    const [name, ...value] = directive.split('=');
+    const [name = '', ...value] = directive.split('=');
     const key = name.trim().toLowerCase();
     if (directives.has(key)) return false;
     directives.set(key, value.length ? value.join('=').trim() : null);
@@ -153,12 +160,45 @@ function hasRequiredCacheDirectives(header: unknown): boolean {
     && !['private', 'no-cache', 'no-store'].some(directive => directives.has(directive));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// The CLI and tests share this boundary. Do not follow file references until
+// the nested evidence fields have the types expected by the checks below.
+function isManifest(input: unknown, failures: Set<string>): input is Manifest {
+  if (!isRecord(input) || input['version'] !== 1 || !Array.isArray(input['assets']) || !Array.isArray(input['exceptions'])) {
+    failures.add('MANIFEST_INVALID');
+    return false;
+  }
+  for (const exception of input['exceptions']) {
+    if (!isRecord(exception) || typeof exception['path'] !== 'string' ||
+        typeof exception['sha256'] !== 'string' || typeof exception['approval'] !== 'string') failures.add('EXCEPTION_INVALID');
+  }
+  for (const item of input['assets']) {
+    if (!isRecord(item) || typeof item['source'] !== 'string' || typeof item['url'] !== 'string' ||
+        typeof item['switchedAt'] !== 'string' || typeof item['sha256'] !== 'string' ||
+        ('keyApproval' in item && typeof item['keyApproval'] !== 'string') ||
+        !Array.isArray(item['consumers']) || !item['consumers'].every((value: unknown) => typeof value === 'string')) {
+      failures.add('ASSET_INVALID');
+      continue;
+    }
+    const { dryRun, remote } = item;
+    if (!isRecord(dryRun) || typeof dryRun['at'] !== 'string' || typeof dryRun['url'] !== 'string' ||
+        typeof dryRun['approved'] !== 'boolean' || typeof dryRun['mechanism'] !== 'string') failures.add('UPLOADER_UNCONFIRMED');
+    if (!isRecord(remote) || typeof remote['at'] !== 'string' || typeof remote['url'] !== 'string' ||
+        typeof remote['status'] !== 'number' || typeof remote['contentType'] !== 'string' ||
+        typeof remote['cacheControl'] !== 'string') failures.add('REMOTE_UNVERIFIED');
+  }
+  return failures.size === 0;
+}
+
 /** 非送信の照合。manifestは保存証跡であり、remoteへ再検証を行うものではない。 */
-export async function verifyMedia(rootPath: string, manifest: Manifest, output?: string, builtAt?: string): Promise<string[]> {
-  const root = await realpath(rootPath);
+export async function verifyMedia(rootPath: string, manifest: unknown, output?: string, builtAt?: string): Promise<string[]> {
   const failures = new Set<string>();
+  if (!isManifest(manifest, failures)) return [...failures].sort();
+  const root = await realpath(rootPath);
   const fail = (code: string) => failures.add(code);
-  if (manifest?.version !== 1 || !Array.isArray(manifest.assets) || !Array.isArray(manifest.exceptions)) return ['MANIFEST_INVALID'];
   const mappings = new Map<string, MediaEvidence>();
   const originals: Buffer[] = [];
   const exceptions = new Map<string, string>();
@@ -180,7 +220,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     const expectedMime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
     if (!expectedMime[extname(key).toLowerCase()] || asset.remote?.url !== asset.url || asset.remote.status !== 200 || asset.remote.contentType !== expectedMime[extname(key).toLowerCase()]
       || !hasRequiredCacheDirectives(asset.remote.cacheControl)) fail('REMOTE_UNVERIFIED');
-    const times = [asset.dryRun?.at, asset.remote?.at, asset.switchedAt];
+    const times = [asset.dryRun.at, asset.remote.at, asset.switchedAt] as const;
     if (times.some(time => !validTime(time)) || Date.parse(times[0]) > Date.parse(times[1]) || Date.parse(times[1]) > Date.parse(times[2])) fail('ORDER_INVALID');
     if (output && (!builtAt || !validTime(builtAt) || Date.parse(asset.switchedAt) > Date.parse(builtAt))) fail('BUILD_ORDER_INVALID');
     try {
@@ -211,10 +251,10 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
   async function exceptionReference(ref: string, consumer: string, isOutput: boolean): Promise<boolean> {
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) return false;
     let decoded: string;
-    try { decoded = decodeURIComponent(ref.split(/[?#]/)[0]); } catch { return false; }
+    try { decoded = decodeURIComponent(ref.split(/[?#]/)[0] ?? ''); } catch { return false; }
     if (!decoded || decoded.includes('\\') || decoded.includes('\0')) return false;
     const candidates = decoded.startsWith('/')
-      ? (isOutput ? [join(root, output!, decoded.slice(1))] : ['public', 'static', 'suspended'].map(entry => join(root, entry, decoded.slice(1))))
+      ? (isOutput ? (output ? [join(root, output, decoded.slice(1))] : []) : ['public', 'static', 'suspended'].map(entry => join(root, entry, decoded.slice(1))))
       : [resolve(root, dirname(consumer), decoded)];
     for (const candidate of candidates) {
       const path = relative(root, candidate);
@@ -246,7 +286,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
       const unclassified = isOutput ? 'OUTPUT_REFERENCE_UNCLASSIFIED' : 'INPUT_REFERENCE_UNCLASSIFIED';
       if (hasAmbiguousRole) fail(unclassified);
       for (const ref of refs) {
-        if ((isHtml || decodedRefs.has(ref)) && ref.split(/[?#]/, 1)[0].includes('&')) {
+        if ((isHtml || decodedRefs.has(ref)) && ref.split(/[?#]/, 1)[0]?.includes('&')) {
           // Compare only paths whose bytes do not depend on attribute decoding.
           fail(unclassified);
           continue;
@@ -282,7 +322,7 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
     // The index can contain different bytes from the working tree.
     for (const line of execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z'], { ...git, encoding: 'utf8', maxBuffer: 8_000_000 }).split('\0').filter(Boolean)) {
       const oid = line.split(' ')[1];
-      if (!/^[a-f0-9]{40,64}$/.test(oid)) { fail('INDEX_SCAN_FAILED'); continue; }
+      if (!oid || !/^[a-f0-9]{40,64}$/.test(oid)) { fail('INDEX_SCAN_FAILED'); continue; }
       const bytes = execFileSync('git', ['cat-file', 'blob', oid], { ...git, maxBuffer: 100_000_000 });
       if (hasOriginalCopy(bytes)) fail('ORIGINAL_STAGED');
     }
@@ -304,8 +344,8 @@ export async function verifyMedia(rootPath: string, manifest: Manifest, output?:
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   try {
-    if (![1, 3].includes(args.length)) throw new Error();
-    const manifest = JSON.parse(await readFile(args[0], 'utf8')) as Manifest;
+    if (![1, 3].includes(args.length) || !args[0]) throw new Error();
+    const manifest: unknown = JSON.parse(await readFile(args[0], 'utf8'));
     const failures = await verifyMedia(process.cwd(), manifest, args[1], args[2]);
     console.log(JSON.stringify({ phase: args[1] ? 'delivery' : 'inputs', status: failures.length ? 'BLOCKED' : 'PASS', failures, remoteReverified: false }));
     process.exitCode = failures.length ? 1 : 0;

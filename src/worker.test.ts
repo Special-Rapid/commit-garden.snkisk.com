@@ -94,7 +94,7 @@ describe('GitHub budget when publishing resumes', () => {
 
     const recovered = await serveCommitGarden(request(login), env);
     expect(recovered.status).toBe(200);
-    const data = await recovered.json();
+    const data: unknown = await recovered.json();
     expect(data).toMatchObject({
       user: { login },
       calendar: { totalContributions: 2, days: [{ date: '2026-01-02', count: 2 }] },

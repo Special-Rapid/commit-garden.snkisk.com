@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { createGardenDays, createGardenWeeks, gardenAssetUrls, seeded, selectedGardenPosition } from '../lib/garden-renderer';
+import { useEffect, useRef, useState } from 'react';
+import { createGardenDays, createGardenWeeks, gardenAssetUrls, gardenColumns, seeded, selectedGardenPosition } from '../lib/garden-renderer';
 import type { ContributionDay } from '../lib/types';
 
 type SceneImages = Partial<Record<keyof typeof gardenAssetUrls, HTMLImageElement>>;
@@ -67,9 +67,10 @@ function drawPlantAnchor(context: CanvasRenderingContext2D, image: HTMLImageElem
   drawCover(context, image, 0, 0, sourceSize, x, y, size, size, alpha, seed + 303);
 }
 
-function drawMeadowGrowth(context: CanvasRenderingContext2D, image: HTMLImageElement, gardenDays: ReturnType<typeof createGardenDays>, width: number, height: number, unit: number) {
+function drawMeadowGrowth(context: CanvasRenderingContext2D, image: HTMLImageElement, gardenDays: ReturnType<typeof createGardenDays>, width: number, height: number, columns: ReturnType<typeof gardenColumns>) {
+  const unit = columns.step;
   const signature = gardenDays.map((day) => `${day.seed}:${day.week}:${day.weekday}:${day.count}`).join(',');
-  const cacheKey = [image.naturalWidth, image.naturalHeight, Math.round(width), Math.round(height), signature].join(':');
+  const cacheKey = [image.naturalWidth, image.naturalHeight, width, height, signature].join(':');
   let layer = meadowLayerCache.get(cacheKey);
 
   if (!layer) {
@@ -94,7 +95,7 @@ function drawMeadowGrowth(context: CanvasRenderingContext2D, image: HTMLImageEle
 
     gardenDays.forEach((day) => {
       if (day.dry) return;
-      const x = (day.week + .5 + (seeded(day.seed, 401) - .5) * .35) * unit;
+      const x = columns.centre(day.week) + (seeded(day.seed, 401) - .5) * .35 * unit;
       const y = height * (.86 - day.weekday * .05);
       const radiusX = unit * (.55 + day.activity * 3.65);
       const radiusY = height * (.045 + day.activity * .16);
@@ -185,7 +186,8 @@ function drawScene(canvas: HTMLCanvasElement, days: ContributionDay[], leadingBl
   context.scale(density, density);
   const width = bounds.width;
   const height = bounds.height;
-  const unit = Math.max(8, width / 53);
+  const columns = gardenColumns(width);
+  const unit = columns.step;
   const weeks = createGardenWeeks(days, leadingBlanks);
   const gardenDays = createGardenDays(days, leadingBlanks);
 
@@ -200,10 +202,10 @@ function drawScene(canvas: HTMLCanvasElement, days: ContributionDay[], leadingBl
   context.fillStyle = 'rgba(255, 248, 225, .12)';
   context.fillRect(0, 0, width, height * .3);
 
-  if (images.meadow) drawMeadowGrowth(context, images.meadow, gardenDays, width, height, unit);
+  if (images.meadow) drawMeadowGrowth(context, images.meadow, gardenDays, width, height, columns);
 
   gardenDays.forEach((day) => {
-    const x = (day.week + .5) * unit + (seeded(day.seed, 105) - .5) * unit * .72;
+    const x = columns.centre(day.week) + (seeded(day.seed, 105) - .5) * unit * .72;
     const ground = height * (.86 - day.weekday * .05);
     if (day.dry) {
       if (seeded(day.seed, 106) > .18) drawDryDetail(context, x - unit * .32, ground - unit * .18, unit * .54, day.seed);
@@ -213,7 +215,7 @@ function drawScene(canvas: HTMLCanvasElement, days: ContributionDay[], leadingBl
   });
 
   weeks.forEach((week) => {
-    const x = (week.week + .5) * unit;
+    const x = columns.centre(week.week);
     const ground = height * (.83 - week.peakWeekday * .035);
     if ((week.plant === 'bush' || week.plant === 'tree') && images.shrub) {
       const size = unit * (3.3 + week.activity * 2.8);
@@ -229,14 +231,14 @@ function drawScene(canvas: HTMLCanvasElement, days: ContributionDay[], leadingBl
     const index = days.findIndex((day) => day.date === selected.date);
     if (index >= 0) {
       const position = selectedGardenPosition(index, leadingBlanks);
-      const x = (position.week + .5) * unit;
+      const x = columns.centre(position.week);
       const y = height * (.86 - position.weekday * .05);
       context.save();
       context.strokeStyle = 'rgba(255, 250, 225, .96)';
       context.lineWidth = 2;
       context.setLineDash([4, 4]);
       context.beginPath();
-      context.arc(x, y - unit * .22, Math.max(10, unit * .55), 0, Math.PI * 2);
+      context.arc(x, y - unit * .22, columns.radius, 0, Math.PI * 2);
       context.stroke();
       context.restore();
     }
@@ -246,13 +248,15 @@ function drawScene(canvas: HTMLCanvasElement, days: ContributionDay[], leadingBl
 export function GardenCanvas({ days, leadingBlanks, selected }: { days: ContributionDay[]; leadingBlanks: number; selected: ContributionDay | null }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [images, setImages] = useState<SceneImages>({});
-  const imageKey = useMemo(() => Object.values(gardenAssetUrls).join('|'), []);
 
   useEffect(() => {
-    Promise.all(Object.entries(gardenAssetUrls).map(async ([key, url]) => [key, await loadImage(url)] as const)).then((entries) => {
-      setImages(Object.fromEntries(entries.filter(([, image]) => image)) as SceneImages);
-    });
-  }, [imageKey]);
+    const textures: SceneImages = {};
+    const keys = ['soil', 'meadow', 'shrub', 'tree'] as const;
+    void Promise.all(keys.map(async key => {
+      const image = await loadImage(gardenAssetUrls[key]);
+      if (image) textures[key] = image;
+    })).then(() => setImages(textures));
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;

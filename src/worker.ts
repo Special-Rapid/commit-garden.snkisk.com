@@ -53,7 +53,7 @@ export default {
 export async function serveCommitGarden(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const match = url.pathname.match(/^\/api\/github\/([^/]+)$/);
-  if (request.method === 'GET' && match) {
+  if (request.method === 'GET' && match?.[1]) {
     try {
       const data = await getCommitGardenData(decodeURIComponent(match[1]), env.GITHUB_TOKEN, Number(url.searchParams.get('range') ?? 365), () => reserveRequest(env));
       return Response.json(data, { headers: { 'cache-control': 'public, max-age=3600' } });
