@@ -2,4 +2,5 @@
   Cache-Control: no-store
   X-Robots-Tag: noindex, nofollow, noarchive
   X-Content-Type-Options: nosniff
-  Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; script-src https://commit-garden.snkisk.com/status/widget-1.1.0.js https://commit-garden.snkisk.com/status/widget-1.0.0.js; style-src https://commit-garden.snkisk.com/status/widget-1.0.0.css; connect-src https://status.snkisk.com/widget/v1.json https://status.snkisk.com/widget/events; base-uri 'none'; form-action 'none'
+  Referrer-Policy: no-referrer
